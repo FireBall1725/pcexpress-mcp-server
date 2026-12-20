@@ -275,6 +275,15 @@ class PCExpressAPI:
                     "packageSize": item.get("packageSize"),
                     "prices": item.get("prices"),
                     "dealPrice": item.get("dealPrice"),
+                    "mopDealPrice": item.get("mopDealPrice"),
+                    "pricingUnits": item.get("pricingUnits"),
+                    "promotions": item.get("promotions"),
+                    "memberOnlyPromotions": item.get("memberOnlyPromotions"),
+                    "badges": item.get("badges"),
+                    "dietaryTags": item.get("dietaryTags"),
+                    "shoppable": item.get("shoppable"),
+                    "fees": item.get("fees"),
+                    "taxes": item.get("taxes"),
                     "stockStatus": item.get("stockStatus"),
                     "link": item.get("link"),
                     "offerType": item.get("offerType"),
@@ -373,6 +382,68 @@ def get_api_client() -> PCExpressAPI:
     return api_client
 
 
+_VERBOSE = {
+    "type": "boolean",
+    "description": "Include the original response fields, including storefront metadata.",
+    "default": False,
+}
+
+_STOREFRONT_FIELDS = {
+    "primaryImage",
+    "image",
+    "images",
+    "imageAssets",
+    "imageUrl",
+    "webLink",
+    "link",
+    "analytics",
+    "tracking",
+    "sponsoredCreative",
+    "storeConfig",
+    "storeConfiguration",
+    "customer",
+    "payment",
+    "giftCardPayment",
+    "deliveryAddress",
+    "subscriptionAvailableCadences",
+}
+
+
+def _compact(value: Any, parent: str = "") -> Any:
+    """Keep every line and its prices, including zeros and false availability flags."""
+    if isinstance(value, list):
+        return [_compact(item, parent) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    result = {}
+    for key, field in value.items():
+        if key in _STOREFRONT_FIELDS or field is None or field == "":
+            continue
+        if parent == "product" and key == "description":
+            continue
+        if key == "environmentalHandlingFee" and value.get("ehfTotal") is not None:
+            continue
+        if key == "reasonCode" and "unit" in value:
+            continue
+        if parent.endswith("Badge") and key == "name" and field == value.get("type"):
+            continue
+        if key == "expiryDate" and field == "9999-12-31T00:00":
+            continue
+        if field == [] and key in {
+            "promotions",
+            "memberOnlyPromotions",
+            "memberOnlyComparisonPrices",
+            "fees",
+            "taxes",
+        }:
+            continue
+        cleaned = _compact(field, key)
+        if cleaned != {}:
+            result[key] = cleaned
+    return result
+
+
 @app.list_tools()
 async def list_tools() -> list[Tool]:
     """List available MCP tools"""
@@ -387,11 +458,12 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "verbose": _VERBOSE,
                     "limit": {
                         "type": "number",
                         "description": "Maximum number of orders to return (default: 10)",
                         "default": 10,
-                    }
+                    },
                 },
             },
         ),
@@ -405,10 +477,11 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "verbose": _VERBOSE,
                     "order_id": {
                         "type": "string",
                         "description": "The order ID from search_past_orders",
-                    }
+                    },
                 },
                 "required": ["order_id"],
             },
@@ -417,12 +490,13 @@ async def list_tools() -> list[Tool]:
             name="search_products",
             description=(
                 "Search for products by name or keyword. "
-                "Returns full product details including product codes, names, brands, prices, and descriptions. "
-                "Use this to find products the user wants to add to cart."
+                "Returns product codes, sizes, prices, promotions, badges, and availability. "
+                "Use get_product_details for the full product record."
             ),
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "verbose": _VERBOSE,
                     "query": {
                         "type": "string",
                         "description": "Search term (e.g., 'ice cream', 'milk', 'bananas')",
@@ -463,6 +537,7 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "verbose": _VERBOSE,
                     "product_code": {
                         "type": "string",
                         "description": "Product code (e.g., '21657456_EA')",
@@ -488,10 +563,11 @@ async def list_tools() -> list[Tool]:
             inputSchema={
                 "type": "object",
                 "properties": {
+                    "verbose": _VERBOSE,
                     "product_code": {
                         "type": "string",
                         "description": "Product code to remove",
-                    }
+                    },
                 },
                 "required": ["product_code"],
             },
@@ -499,7 +575,7 @@ async def list_tools() -> list[Tool]:
         Tool(
             name="view_cart",
             description="View current shopping cart contents with all items, quantities, and prices.",
-            inputSchema={"type": "object", "properties": {}},
+            inputSchema={"type": "object", "properties": {"verbose": _VERBOSE}},
         ),
     ]
 
@@ -514,41 +590,24 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             limit = arguments.get("limit", 10)
             result = client.get_historical_orders()
 
-            # Limit results
-            orders = result.get("orderHistory", [])[:limit]
-
-            return [
-                TextContent(
-                    type="text",
-                    text=json.dumps(
-                        {
-                            "orders": orders,
-                            "totalOnlineOrders": result.get("onlineOrdersCount"),
-                            "totalOfflineOrders": result.get("offlineOrdersCount"),
-                        },
-                        indent=2,
-                    ),
-                )
-            ]
+            result = {
+                "orders": result.get("orderHistory", [])[:limit],
+                "totalOnlineOrders": result.get("onlineOrdersCount"),
+                "totalOfflineOrders": result.get("offlineOrdersCount"),
+            }
 
         elif name == "get_order_items":
             order_id = arguments["order_id"]
             result = client.get_order_details(order_id)
-
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
 
         elif name == "search_products":
             query = arguments["query"]
             limit = arguments.get("limit", 48)
             result = client.search_products(query, size=limit)
 
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
-
         elif name == "get_product_details":
             product_code = arguments["product_code"]
             result = client.get_product_details(product_code)
-
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
 
         elif name == "add_to_cart":
             product_code = arguments["product_code"]
@@ -557,21 +616,19 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
 
             result = client.add_to_cart(product_code, quantity, fulfillment)
 
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
-
         elif name == "remove_from_cart":
             product_code = arguments["product_code"]
             result = client.remove_from_cart(product_code)
 
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
-
         elif name == "view_cart":
             result = client.get_cart()
 
-            return [TextContent(type="text", text=json.dumps(result, indent=2))]
-
         else:
             return [TextContent(type="text", text=f"Unknown tool: {name}")]
+
+        if name != "get_product_details" and not (arguments or {}).get("verbose"):
+            result = _compact(result)
+        return [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))]
 
     except Exception as e:
         logger.error(f"Error in {name}: {str(e)}", exc_info=True)

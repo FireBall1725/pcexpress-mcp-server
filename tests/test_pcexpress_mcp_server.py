@@ -1,0 +1,73 @@
+"""MCP responses with synthetic PC Express data."""
+
+import asyncio
+import json
+from unittest.mock import Mock
+
+import pcexpress_mcp_server as server
+
+
+def call(name, **arguments):
+    (content,) = asyncio.run(server.call_tool(name, arguments))
+    assert "\n" not in content.text
+    return json.loads(content.text)
+
+
+def test_search_keeps_requested_products_and_shopping_fields(monkeypatch):
+    api = server.PCExpressAPI(Mock(), "cart")
+    monkeypatch.setattr(server, "api_client", api)
+    fields = {
+        "name": "Milk",
+        "brand": "Dairy",
+        "packageSize": "2 L",
+        "prices": {
+            "price": {"value": 3},
+            "wasPrice": {"value": 4},
+            "comparisonPrices": [{"value": 0.15, "quantity": 100, "unit": "ml"}],
+        },
+        "dealPrice": 3,
+        "promotions": [{"text": "Limit 2", "expiryDate": "2026-01-01"}],
+        "badges": {"textBadge": {"text": "Organic", "type": "ORGANIC"}},
+        "shoppable": False,
+        "stockStatus": "OUT_OF_STOCK",
+    }
+    rows = [dict(fields, articleNumber=str(i), link="/milk") for i in range(51)]
+    api._request = Mock()
+    api._request.return_value.json.return_value = {
+        "results": rows,
+        "pagination": {"totalResults": 90},
+    }
+
+    result = call("search_products", query="milk", limit=50)
+    assert result["totalResults"] == 90
+    assert result["products"] == [dict(fields, code=str(i)) for i in range(50)]
+    assert call("search_products", query="milk", verbose=True)["products"][0]["link"] == "/milk"
+
+
+def test_cart_preserves_groups_line_prices_and_zero_tax(monkeypatch):
+    api = Mock()
+    monkeypatch.setattr(server, "api_client", api)
+    product = {"id": "milk_EA", "name": "Milk", "primaryImage": {"large": "url"}}
+    line = {"quantity": 2, "offer": {"product": product}, "prices": {"totalSalePrice": 6}}
+    totals = {"subTotal": 6, "totalTax": 0, "totalPrice": 6}
+    cart = {
+        "orders": [{"entries": [line, line], "totals": totals}, {"entries": []}],
+        "orderAggregations": {"open": {"totals": totals}},
+        "customer": {"name": "Customer"},
+    }
+    api.get_cart.return_value = cart
+
+    result = call("view_cart")
+    clean = dict(line, offer={"product": {"id": "milk_EA", "name": "Milk"}})
+    assert result["orders"] == [{"entries": [clean, clean], "totals": totals}, {"entries": []}]
+    assert result["orderAggregations"] == cart["orderAggregations"]
+    assert "customer" not in result
+    assert call("view_cart", verbose=True) == cart
+
+
+def test_product_details_bypass_compaction(monkeypatch):
+    api = Mock()
+    monkeypatch.setattr(server, "api_client", api)
+    details = {"ingredients": ["Milk"], "nutrition": {"fat": 0}, "images": ["url"], "link": None}
+    api.get_product_details.return_value = details
+    assert call("get_product_details", product_code="milk_EA") == details
