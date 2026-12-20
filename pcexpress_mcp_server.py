@@ -22,6 +22,7 @@ import json
 import logging
 import os
 from typing import Any
+from urllib.parse import urljoin
 
 import requests
 from dotenv import load_dotenv
@@ -285,7 +286,8 @@ class PCExpressAPI:
                     "fees": item.get("fees"),
                     "taxes": item.get("taxes"),
                     "stockStatus": item.get("stockStatus"),
-                    "link": item.get("link"),
+                    "link": item.get("link") or item.get("webLink"),
+                    "imageUrl": _product_image(item),
                     "offerType": item.get("offerType"),
                 }
             )
@@ -388,12 +390,9 @@ _VERBOSE = {
     "default": False,
 }
 
+_IMAGE_FIELDS = ("primaryImage", "imageAssets", "images", "imageUrl", "image")
 _STOREFRONT_FIELDS = {
-    "primaryImage",
-    "image",
-    "images",
-    "imageAssets",
-    "imageUrl",
+    *_IMAGE_FIELDS,
     "webLink",
     "link",
     "analytics",
@@ -409,10 +408,33 @@ _STOREFRONT_FIELDS = {
 }
 
 
-def _compact(value: Any, parent: str = "") -> Any:
+def _product_image(product: dict) -> str | None:
+    """Prefer the medium or small version of the first available photo."""
+    sizes = (
+        "mediumUrl",
+        "smallUrl",
+        "thumbnailUrl",
+        "imageUrl",
+        "url",
+        "largeUrl",
+        "extraLargeUrl",
+    )
+    for key in _IMAGE_FIELDS:
+        assets = product.get(key)
+        if not assets:
+            continue
+        for asset in assets if isinstance(assets, list) else [assets]:
+            urls = (asset.get(size) for size in sizes) if isinstance(asset, dict) else (asset,)
+            for url in urls:
+                if isinstance(url, str) and url.startswith(("https://", "http://")):
+                    return url
+    return None
+
+
+def _compact(value: Any, domain: str, parent: str = "") -> Any:
     """Keep every line and its prices, including zeros and false availability flags."""
     if isinstance(value, list):
-        return [_compact(item, parent) for item in value]
+        return [_compact(item, domain, parent) for item in value]
     if not isinstance(value, dict):
         return value
 
@@ -438,9 +460,21 @@ def _compact(value: Any, parent: str = "") -> Any:
             "taxes",
         }:
             continue
-        cleaned = _compact(field, key)
+        cleaned = _compact(field, domain, key)
         if cleaned != {}:
             result[key] = cleaned
+
+    if parent in {"products", "product", "offer", "entries", "items", "orderItems", "lineItems"}:
+        # Cart offers carry the page link one level above the product photo.
+        offer = result.get("offer", result)
+        product = offer.get("product", offer) if isinstance(offer, dict) else result
+        if isinstance(product, dict):
+            if image := _product_image(value):
+                product.setdefault("imageUrl", image)
+            link = value.get("link") or value.get("webLink")
+            if isinstance(link, str) and link.startswith(("/", "https://", "http://")):
+                path = link.partition("?")[0].partition("#")[0]
+                product.setdefault("link", urljoin(f"https://{domain}", path))
     return result
 
 
@@ -627,7 +661,7 @@ async def call_tool(name: str, arguments: Any) -> list[TextContent]:
             return [TextContent(type="text", text=f"Unknown tool: {name}")]
 
         if name != "get_product_details" and not (arguments or {}).get("verbose"):
-            result = _compact(result)
+            result = _compact(result, client.domain)
         return [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))]
 
     except Exception as e:

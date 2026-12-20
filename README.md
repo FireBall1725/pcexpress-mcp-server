@@ -43,9 +43,12 @@ Search, cart, and order tools return compact JSON by default. They keep every ca
 respect the requested search limit. Results include prices, promotions, badges, and availability
 when the store supplies them. Cart totals stay under `orders[].totals` and `orderAggregations`.
 
-Pass `"verbose": true` to include the fields these tools previously returned, such as product
-links and cart images. Search still returns a list under `products`. Use
-`get_product_details` with a product code for the full record.
+When available, each product includes one `imageUrl` and an absolute product page `link`.
+Clients can use these URLs to display a thumbnail and link to the store. Search results put
+both fields under `products[]`. Cart lines put them under `orders[].entries[].offer.product`.
+
+Pass `"verbose": true` to include the original fields, such as cart images and relative links.
+Use `get_product_details` with a product code for the full record.
 
 ### Integration Ready
 
